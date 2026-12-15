@@ -1,4 +1,4 @@
-name: Test unified ASPM action (all scans)
+name: Test unified ASPM action (all scans, quality gate)
 
 on:
   workflow_dispatch:
@@ -17,6 +17,7 @@ jobs:
           accuknox_token: ${{ secrets.PARSETEST_ACCUKNOX_TOKEN }}
           accuknox_label: parsetest
           sbom_project_name: use-cases
-          quality_gate: "false"
-          soft_fail: "true"
+          quality_gate: "true"
+          gate_token: ${{ secrets.PARSETEST_GATE_TOKEN }}
+          soft_fail: "false"
           upload_artifact: "true"
