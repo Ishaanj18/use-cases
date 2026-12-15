@@ -1,0 +1,21 @@
+name: Test unified ASPM action (SAST)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sast:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: "AccuKnox ASPM Scan: SAST"
+        uses: ./.github/actions/aspm-scan
+        with:
+          scan_type: sast
+          accuknox_endpoint: cspm.stage.accuknox.com
+          accuknox_token: ${{ secrets.PARSETEST_ACCUKNOX_TOKEN }}
+          accuknox_label: parsetest
+          quality_gate: "false"
+          soft_fail: "true"
+          upload_artifact: "true"
