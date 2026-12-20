@@ -1,109 +1,99 @@
 version: 0.2
 
+# AccuKnox ASPM scans for AWS CodePipeline.
+# Pick the scans in SCANS. Every value below is a default: override it in the CodeBuild project
+# or in the pipeline's build action, without editing this file.
 env:
+  shell: bash
   variables:
+    ASPM_CLI_VERSION: "0.17.3"
+    # Any of: sast, sca, secret, iac, sbom, container, dast
+    SCANS: "sast,sca,secret,iac"
     SOFT_FAIL: "true"
-    IMAGE_NAME: "gitlab"
-    IMAGE_TAG: "test"
-    IMAGE_TAR: "image.tar"
-    SEVERITY: "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL"
-    GENERATE_SBOM: "false"
-    ACCUKNOX_PROJECT_NAME: ""
+    QUALITY_GATE: "false"
+    GATE_TIMEOUT: "300"
+    SAST_COMMAND: "scan ."
+    SCA_COMMAND: "fs ."
+    SECRET_ENGINE: "trufflehog"
+    IAC_COMMAND: "-d ."
+    SBOM_COMMAND: "filesystem ."
+    DAST_SCAN_TYPE: "baseline"
 
 phases:
   install:
-    runtime-versions:
-      python: 3.11
-      
-  pre_build:
     commands:
-      - echo "Installing AccuKnox ASPM scanner..."
-      - pip install https://github.com/accuknox/aspm-scanner-cli/releases/download/v0.14.2/accuknox_aspm_scanner-0.14.2-py3-none-any.whl --break-system-packages
+      - |
+        set -eo pipefail
+        SCANS="$(echo "$SCANS" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+
+        # Check the settings each selected scan needs, and collect the scanners to install.
+        TOOLS=""
+        for scan in ${SCANS//,/ }; do
+          case "$scan" in
+            sast)      TOOLS="$TOOLS sast" ;;
+            sca)       TOOLS="$TOOLS container" ;;
+            secret)    if [ "$SECRET_ENGINE" = "gitleaks" ]; then TOOLS="$TOOLS gitleaks"; else TOOLS="$TOOLS secret"; fi ;;
+            iac)       TOOLS="$TOOLS iac" ;;
+            sbom)      TOOLS="$TOOLS syft container"
+                       [ -n "${PROJECT_NAME:-}" ] || { echo "The sbom scan needs PROJECT_NAME."; exit 1; } ;;
+            container) TOOLS="$TOOLS container"
+                       [ -n "${CONTAINER_IMAGE:-}" ] || { echo "The container scan needs CONTAINER_IMAGE."; exit 1; } ;;
+            dast)      [ -n "${DAST_TARGET:-}" ] || { echo "The dast scan needs DAST_TARGET."; exit 1; } ;;
+            *)         echo "Unknown scan '$scan'. Use any of: sast, sca, secret, iac, sbom, container, dast."; exit 1 ;;
+          esac
+        done
+        [ -n "$SCANS" ] || { echo "SCANS is empty. Pick at least one scan."; exit 1; }
+        if [ "$QUALITY_GATE" = "true" ] && [ -z "${ACCUKNOX_GATE_TOKEN:-}" ]; then
+          echo "QUALITY_GATE is true, so ACCUKNOX_GATE_TOKEN must be set."; exit 1
+        fi
+
+        echo "Installing the AccuKnox ASPM scanner CLI ${ASPM_CLI_VERSION}"
+        curl -fsSL --retry 3 --retry-delay 5 -o /usr/local/bin/accuknox-aspm-scanner \
+          "https://github.com/accuknox/aspm-scanner-cli/releases/download/v${ASPM_CLI_VERSION}/accuknox-aspm-scanner"
+        chmod +x /usr/local/bin/accuknox-aspm-scanner
+        accuknox-aspm-scanner --version
+
+        for tool in $(echo $TOOLS | tr ' ' '\n' | awk '!seen[$0]++'); do
+          echo "Installing the ${tool} scanner"
+          accuknox-aspm-scanner tool install --type "$tool"
+        done
 
   build:
     commands:
       - |
-        set -e
+        set +e
+        SCANS="$(echo "$SCANS" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        export ACCUKNOX_COMMIT_SHA="${ACCUKNOX_COMMIT_SHA:-$CODEBUILD_RESOLVED_SOURCE_VERSION}"
+        SOFT=""
+        if [ "$SOFT_FAIL" = "true" ]; then SOFT="--softfail"; fi
+        EXIT=0
 
-        if [ -z "$ACCUKNOX_TOKEN" ] || [ -z "$ACCUKNOX_LABEL" ] || [ -z "$ACCUKNOX_ENDPOINT" ] || [ -z "$IMAGE_NAME" ]; then
-          echo "ERROR: ACCUKNOX_TOKEN, ACCUKNOX_LABEL, ACCUKNOX_ENDPOINT and IMAGE_NAME must be provided!"
-          exit 1
+        # sast, sca, secret, iac and sbom run in one pipeline command, which the quality gate covers.
+        PIPELINE_SCANS=""
+        for scan in ${SCANS//,/ }; do
+          case "$scan" in
+            sast|sca|secret|iac|sbom) PIPELINE_SCANS="$PIPELINE_SCANS,$scan" ;;
+          esac
+        done
+        PIPELINE_SCANS="${PIPELINE_SCANS#,}"
+
+        if [ -n "$PIPELINE_SCANS" ]; then
+          ARGS=(pipeline --scans "$PIPELINE_SCANS"
+            --sast-command "$SAST_COMMAND" --sca-command "$SCA_COMMAND"
+            --secret-engine "$SECRET_ENGINE" --iac-command "$IAC_COMMAND" --sbom-command "$SBOM_COMMAND")
+          if [ -n "${SECRET_COMMAND:-}" ]; then ARGS+=(--secret-command "$SECRET_COMMAND"); fi
+          if [ -n "${PROJECT_NAME:-}" ]; then ARGS+=(--project-name "$PROJECT_NAME"); fi
+          if [ "$QUALITY_GATE" = "true" ]; then ARGS+=(--quality-gate --gate-timeout "$GATE_TIMEOUT"); fi
+          if [ -n "$SOFT" ]; then ARGS+=("$SOFT"); fi
+          accuknox-aspm-scanner "${ARGS[@]}" || EXIT=$?
         fi
 
-        # Normalize GENERATE_SBOM
-        GENERATE_SBOM=$(echo "$GENERATE_SBOM" | tr '[:upper:]' '[:lower:]' | xargs)
-
-        if [ "$GENERATE_SBOM" = "true" ] && [ -z "$ACCUKNOX_PROJECT_NAME" ]; then
-          echo "ERROR: ACCUKNOX_PROJECT_NAME is required when GENERATE_SBOM=true"
-          exit 1
+        # The container image scan and DAST run as their own scans after the pipeline command.
+        if [[ ",$SCANS," == *",container,"* ]]; then
+          accuknox-aspm-scanner scan $SOFT container --command "image $CONTAINER_IMAGE" || EXIT=$?
+        fi
+        if [[ ",$SCANS," == *",dast,"* ]]; then
+          accuknox-aspm-scanner scan $SOFT dast --scan-type "$DAST_SCAN_TYPE" --target "$DAST_TARGET" --container-mode || EXIT=$?
         fi
 
-        echo "Building Docker image..."
-        docker build -t $IMAGE_NAME:$IMAGE_TAG -f Dockerfile .
-
-        echo "Saving Docker image..."
-        docker save -o $IMAGE_TAR $IMAGE_NAME:$IMAGE_TAG
-
-        echo "Loading Docker image..."
-        docker load -i $IMAGE_TAR
-
-        echo "Installing container scan tool..."
-        accuknox-aspm-scanner tool install --type container
-
-        # Normalize SOFT_FAIL
-        SOFT_FAIL=$(echo "$SOFT_FAIL" | tr '[:upper:]' '[:lower:]' | xargs)
-
-        SOFT_FAIL_ARG=""
-        if [ "$SOFT_FAIL" = "true" ]; then
-          SOFT_FAIL_ARG="--softfail"
-        fi
-
-        # Build project name argument
-        PROJECT_NAME_ARGS=""
-        if [ -n "$ACCUKNOX_PROJECT_NAME" ]; then
-          PROJECT_NAME_ARGS="--project-name $ACCUKNOX_PROJECT_NAME"
-        fi
-
-        # Build scan command
-        CMD="image $IMAGE_NAME"
-
-        if [ -n "$IMAGE_TAG" ]; then
-          CMD="image $IMAGE_NAME:$IMAGE_TAG"
-        fi
-
-        if [ -n "$SEVERITY" ]; then
-          CMD="$CMD --severity $SEVERITY"
-        fi
-
-        echo "Running AccuKnox vulnerability scan..."
-
-        accuknox-aspm-scanner scan \
-          $SOFT_FAIL_ARG \
-          --keep-results \
-          container \
-          --command "$CMD" \
-          --container-mode
-
-        cp results.json results-vuln.json
-
-        # Generate SBOM if enabled
-        if [ "$GENERATE_SBOM" = "true" ]; then
-          echo "Running AccuKnox SBOM scan..."
-
-          accuknox-aspm-scanner scan \
-            $SOFT_FAIL_ARG \
-            --keep-results \
-            $PROJECT_NAME_ARGS \
-            container \
-            --command "$CMD" \
-            --container-mode \
-            --generate-sbom
-
-          cp results.json results-sbom.json
-        fi
-
-artifacts:
-  files:
-    - '**/*'
-    - 'results-*.json'
-    - $IMAGE_TAR
+        (exit $EXIT)
