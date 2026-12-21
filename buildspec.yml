@@ -60,6 +60,10 @@ phases:
 
   build:
     commands:
+      # Temporary check: remove once we know what CodeBuild's clone reports.
+      - |
+        echo "Git remote: $(git remote get-url origin | sed 's#//[^/@]*@#//#')"
+        echo "Git branch: $(git rev-parse --abbrev-ref HEAD)"
       - |
         set +e
         SCANS="$(echo "$SCANS" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
