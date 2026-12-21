@@ -4,15 +4,15 @@ env:
   shell: bash
   variables:
     # Any of: sast, sca, secret, iac, sbom, container, dast
-    SCANS: "sast,sca,secret,iac,sbom,container,dast"
+    SCANS: "sast,sca,secret,iac"
     # "false" fails the build when a scan finds issues
-    SOFT_FAIL: "false"
+    SOFT_FAIL: "true"
     SECRET_ENGINE: "gitleaks"
     # Needed only when SCANS has that scan
-    PROJECT_NAME: "codepipeline-use-cases"         # sbom: the AccuKnox project the SBOM goes to
-    CONTAINER_IMAGE: "public.ecr.aws/docker/library/alpine:3.20"      # container: the image to scan, such as my-registry/my-app:1.0
-    DAST_TARGET: "http://172.17.0.1:3000"          # dast: the URL of the running app
-    DAST_SCAN_TYPE: "full"   # dast: baseline, or full, which also attacks the app
+    PROJECT_NAME: ""         # sbom: the AccuKnox project the SBOM goes to
+    CONTAINER_IMAGE: ""      # container: the image to scan, such as my-registry/my-app:1.0
+    DAST_TARGET: ""          # dast: the URL of the running app
+    DAST_SCAN_TYPE: "baseline"   # dast: baseline, or full, which also attacks the app
     # Set these in the console, not here:
     #   Required: ACCUKNOX_ENDPOINT, ACCUKNOX_TOKEN, ACCUKNOX_LABEL, ACCUKNOX_BRANCH
     #   Optional: SAST_COMMAND, SCA_COMMAND, IAC_COMMAND, SBOM_COMMAND, SECRET_COMMAND,
@@ -54,18 +54,6 @@ phases:
         for tool in $(echo $TOOLS | tr ' ' '\n' | sort -u); do
           accuknox-aspm-scanner tool install --type "$tool"
         done
-
-  # Test only: start this repo's own app, so the full DAST scan attacks nothing else.
-  pre_build:
-    commands:
-      - |
-        mkdir -p /tmp/app && cp package*.json index.js /tmp/app/
-        (cd /tmp/app && npm install --no-audit --no-fund)
-        nohup node /tmp/app/index.js > /tmp/app/app.log 2>&1 < /dev/null &
-        export DAST_TARGET="http://$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}'):3000" SOFT_FAIL=false
-        echo "Target: $DAST_TARGET"
-        for i in $(seq 1 15); do curl -fsS "$DAST_TARGET" && break; sleep 2; done
-        cat /tmp/app/app.log; ip -4 -br addr || true
 
   build:
     commands:
