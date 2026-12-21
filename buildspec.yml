@@ -60,14 +60,12 @@ phases:
 
   build:
     commands:
-      # Temporary check: remove once we know what CodeBuild's clone reports.
-      - |
-        echo "Git remote: $(git remote get-url origin | sed 's#//[^/@]*@#//#')"
-        echo "Git branch: $(git rev-parse --abbrev-ref HEAD)"
       - |
         set +e
         SCANS="$(echo "$SCANS" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
         export ACCUKNOX_COMMIT_SHA="${ACCUKNOX_COMMIT_SHA:-$CODEBUILD_RESOLVED_SOURCE_VERSION}"
+        # CodeBuild's git remote is an AWS URL, and the secret scan names the repo after the remote.
+        if [ -n "${ACCUKNOX_REPO_URL:-}" ]; then git remote set-url origin "$ACCUKNOX_REPO_URL"; fi
         SOFT=""
         if [ "$SOFT_FAIL" = "true" ]; then SOFT="--softfail"; fi
         EXIT=0
