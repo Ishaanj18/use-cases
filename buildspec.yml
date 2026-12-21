@@ -62,8 +62,10 @@ phases:
         mkdir -p /tmp/app && cp package*.json index.js /tmp/app/
         (cd /tmp/app && npm install --no-audit --no-fund)
         nohup node /tmp/app/index.js > /tmp/app/app.log 2>&1 < /dev/null &
-        for i in $(seq 1 30); do curl -fsS http://172.17.0.1:3000/ && break; sleep 2; done
-        true
+        export DAST_TARGET="http://$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}'):3000" SOFT_FAIL=false
+        echo "Target: $DAST_TARGET"
+        for i in $(seq 1 15); do curl -fsS "$DAST_TARGET" && break; sleep 2; done
+        cat /tmp/app/app.log; ip -4 -br addr || true
 
   build:
     commands:
@@ -111,6 +113,7 @@ phases:
         if [[ ",$SCANS," == *",dast,"* ]]; then
           # The DAST scanner runs as another user, so it needs a folder it can write its report to.
           rm -rf /tmp/accuknox-dast && mkdir -m 777 /tmp/accuknox-dast && cd /tmp/accuknox-dast
+          curl -ksS -m 30 -o /dev/null "$DAST_TARGET" || echo "WARNING: this build can't reach $DAST_TARGET, so the dast scan will find nothing."
           accuknox-aspm-scanner scan $SOFT dast --scan-type "$DAST_SCAN_TYPE" --target "$DAST_TARGET" --container-mode || EXIT=$?
         fi
         (exit $EXIT)
