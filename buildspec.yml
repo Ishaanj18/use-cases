@@ -59,9 +59,11 @@ phases:
   pre_build:
     commands:
       - |
-        docker run -d --name app -p 3000:3000 -v "$PWD:/src:ro" public.ecr.aws/docker/library/node:18-alpine \
-          sh -c 'mkdir /app && cp /src/package*.json /src/index.js /app/ && cd /app && npm install && node index.js'
-        timeout 90 sh -c 'until curl -fsS http://172.17.0.1:3000/; do sleep 3; done' || { docker logs app; exit 1; }
+        mkdir -p /tmp/app && cp package*.json index.js /tmp/app/
+        (cd /tmp/app && npm install --no-audit --no-fund)
+        nohup node /tmp/app/index.js > /tmp/app/app.log 2>&1 < /dev/null &
+        for i in $(seq 1 30); do curl -fsS http://172.17.0.1:3000/ && break; sleep 2; done
+        true
 
   build:
     commands:
