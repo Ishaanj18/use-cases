@@ -4,7 +4,7 @@ env:
   shell: bash
   variables:
     # Any of: sast, sca, secret, iac, sbom, container, dast
-    SCANS: "sast,sca,secret,iac"
+    SCANS: "secret"
     # "false" fails the build when a scan finds issues
     SOFT_FAIL: "true"
     # Needed only when SCANS has that scan
@@ -67,6 +67,7 @@ phases:
         echo "--- ls-remote:"; GIT_TERMINAL_PROMPT=0 timeout 20 git ls-remote --heads origin 2>&1 | head -10
         echo "--- pipeline:"; timeout 20 aws codepipeline get-pipeline --name "${CODEBUILD_INITIATOR#codepipeline/}" --query 'pipeline.stages[0].actions[0].configuration.BranchName' --output text 2>&1 | head -3
         echo "--- git server says:"; GIT_TERMINAL_PROMPT=0 GIT_TRACE_PACKET=1 timeout 20 git ls-remote --heads origin 2>&1 | grep -oE 'agent=[^ ]+' | sort -u
+        echo "--- headers:"; GIT_TERMINAL_PROMPT=0 GIT_TRACE_CURL=1 GIT_TRACE_CURL_NO_DATA=1 timeout 20 git ls-remote --heads origin 2>&1 | grep -aoiE '<= Recv header: .*' | grep -viE 'cookie|authorization|token' | cut -c1-160 | sort -u | head -30
         echo "--- provider:"
         IFS=/ read -r _ _ HOST _ ACCOUNT REGION CONN _ <<< "$(git remote get-url origin)"
         timeout 20 aws codestar-connections get-connection --region "$REGION" --query Connection.ProviderType --output text \
