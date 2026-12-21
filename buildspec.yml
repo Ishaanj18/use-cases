@@ -2,6 +2,7 @@ version: 0.2
 
 env:
   shell: bash
+  git-credential-helper: yes
   variables:
     # Any of: sast, sca, secret, iac, sbom, container, dast
     SCANS: "secret"
@@ -13,20 +14,37 @@ env:
     DAST_TARGET: ""          # dast: the URL of the running app
     DAST_SCAN_TYPE: "baseline"   # dast: baseline, or full, which also attacks the app
     # Set these in the console, not here:
-    #   Required: ACCUKNOX_ENDPOINT, ACCUKNOX_TOKEN, ACCUKNOX_LABEL, ACCUKNOX_BRANCH
+    #   Required: ACCUKNOX_ENDPOINT, ACCUKNOX_TOKEN, ACCUKNOX_LABEL
     #   Optional: SAST_COMMAND, SCA_COMMAND, IAC_COMMAND, SBOM_COMMAND, SECRET_COMMAND,
-    #             ACCUKNOX_REPO_URL (needed for GitLab and Bitbucket)
+    #             ACCUKNOX_BRANCH, ACCUKNOX_REPO_URL (needed for GitLab and Bitbucket)
 
 phases:
   install:
     commands:
       - |
+        unset ACCUKNOX_BRANCH ACCUKNOX_REPO_URL   # Test only: work both out without the console's values
         set -eo pipefail
         for name in ACCUKNOX_ENDPOINT ACCUKNOX_TOKEN ACCUKNOX_LABEL; do
           [ -n "${!name:-}" ] || { echo "$name is not set. Add it to the CodeBuild project."; exit 1; }
         done
-        case "${ACCUKNOX_BRANCH:-}" in
-          ""|"#{"*) echo "ACCUKNOX_BRANCH is not set. In the pipeline's build action, set it to #{SourceVariables.BranchName}."; exit 1 ;;
+        # CodeBuild checks out a commit, not a branch: find the branch that commit belongs to.
+        case "${ACCUKNOX_BRANCH:-}" in ""|"#{"*)
+          branches() { git for-each-ref "$1" HEAD --format='%(refname:lstrip=3)' refs/remotes/origin | grep -vx HEAD || true; }
+          BRANCH="$(branches --points-at)"
+          if [ -z "$BRANCH" ]; then BRANCH="$(branches --contains)"; fi
+          if [ "$(echo "$BRANCH" | wc -l)" -gt 1 ]; then
+            # Several branches have it: take the pipeline's own branch, else the default branch.
+            OWN="$(aws codepipeline get-pipeline --name "${CODEBUILD_INITIATOR#codepipeline/}" --output text \
+              --query 'pipeline.stages[].actions[].configuration.BranchName' 2>/dev/null || true)"
+            DEFAULT="$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##' || true)"
+            for name in $OWN $DEFAULT; do
+              if echo "$BRANCH" | grep -Fxq -- "$name"; then BRANCH="$name"; break; fi
+            done
+          fi
+          if [ -z "$BRANCH" ] || [ "$(echo "$BRANCH" | wc -l)" -gt 1 ]; then
+            echo "Could not work out the branch. In the pipeline's build action, set ACCUKNOX_BRANCH to #{SourceVariables.BranchName}."; exit 1
+          fi
+          export ACCUKNOX_BRANCH="$BRANCH" ;;
         esac
         SCANS="$(echo "$SCANS" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
         [ -n "$SCANS" ] || { echo "SCANS is empty. Pick at least one scan."; exit 1; }
@@ -54,25 +72,24 @@ phases:
           accuknox-aspm-scanner tool install --type "$tool"
         done
 
-  # Test only: what does CodeBuild know about the branch?
+  # Test only: can we recognise the code host?
   pre_build:
     commands:
       - |
-        echo "=== BRANCH CHECK START"
-        env | grep -E '^CODEBUILD_(INITIATOR|SOURCE_VERSION|RESOLVED_SOURCE_VERSION|WEBHOOK|SOURCE_REPO_URL|BUILD_ID)' | sort
-        echo "--- HEAD:"; git log -1 --format='%H [%D]'; git symbolic-ref HEAD 2>&1
-        echo "--- refs:"; git for-each-ref --format='%(refname) %(objectname:short)' | head -20
-        echo "--- refs at HEAD:"; git for-each-ref --points-at HEAD --format='%(refname)'
-        echo "--- FETCH_HEAD:"; cat "$(git rev-parse --git-dir)/FETCH_HEAD" 2>&1 | head -5
-        echo "--- ls-remote:"; GIT_TERMINAL_PROMPT=0 timeout 20 git ls-remote --heads origin 2>&1 | head -10
-        echo "--- pipeline:"; timeout 20 aws codepipeline get-pipeline --name "${CODEBUILD_INITIATOR#codepipeline/}" --query 'pipeline.stages[0].actions[0].configuration.BranchName' --output text 2>&1 | head -3
-        echo "--- git server says:"; GIT_TERMINAL_PROMPT=0 GIT_TRACE_PACKET=1 timeout 20 git ls-remote --heads origin 2>&1 | grep -oE 'agent=[^ ]+' | sort -u
-        echo "--- headers:"; GIT_TERMINAL_PROMPT=0 GIT_TRACE_CURL=1 GIT_TRACE_CURL_NO_DATA=1 timeout 20 git ls-remote --heads origin 2>&1 | grep -aoiE '<= Recv header: .*' | grep -viE 'cookie|authorization|token' | cut -c1-160 | sort -u | head -30
-        echo "--- provider:"
+        set +e
+        echo "=== HOST CHECK START"
+        echo "branch found: $ACCUKNOX_BRANCH"
+        GIT_TERMINAL_PROMPT=0 GIT_TRACE_PACKET=1 GIT_TRACE_CURL=1 GIT_TRACE_CURL_NO_DATA=1 timeout 30 git ls-remote origin > /tmp/refs.txt 2> /tmp/trace.txt; echo "ls-remote exit: $?"
+        echo "--- kinds of refs:"; cut -f2 /tmp/refs.txt | cut -d/ -f1-2 | sort | uniq -c
+        echo "--- git server says:"; grep -aoE 'agent=[^ ]+' /tmp/trace.txt | sort -u
+        echo "--- headers:"; grep -aoiE '<= Recv header: .*' /tmp/trace.txt | grep -viE 'cookie|authorization|token' | cut -c1-140 | sort -u | head -30
         IFS=/ read -r _ _ HOST _ ACCOUNT REGION CONN _ <<< "$(git remote get-url origin)"
-        timeout 20 aws codestar-connections get-connection --region "$REGION" --query Connection.ProviderType --output text \
-          --connection-arn "arn:aws:${HOST%%.*}:$REGION:$ACCOUNT:connection/$CONN" 2>&1 | tail -2
-        echo "=== BRANCH CHECK END"
+        ARN="arn:aws:${HOST%%.*}:$REGION:$ACCOUNT:connection/$CONN"
+        for service in codestar-connections codeconnections; do
+          echo "--- provider ($service):"; timeout 20 aws $service get-connection --region "$REGION" --connection-arn "$ARN" --query Connection.ProviderType --output text 2>&1 | tail -1
+        done
+        rm -f /tmp/trace.txt /tmp/refs.txt
+        echo "=== HOST CHECK END"
 
   build:
     commands:
