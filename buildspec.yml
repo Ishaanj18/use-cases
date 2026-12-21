@@ -66,6 +66,11 @@ phases:
         echo "--- FETCH_HEAD:"; cat "$(git rev-parse --git-dir)/FETCH_HEAD" 2>&1 | head -5
         echo "--- ls-remote:"; GIT_TERMINAL_PROMPT=0 timeout 20 git ls-remote --heads origin 2>&1 | head -10
         echo "--- pipeline:"; timeout 20 aws codepipeline get-pipeline --name "${CODEBUILD_INITIATOR#codepipeline/}" --query 'pipeline.stages[0].actions[0].configuration.BranchName' --output text 2>&1 | head -3
+        echo "--- git server says:"; GIT_TERMINAL_PROMPT=0 GIT_TRACE_PACKET=1 timeout 20 git ls-remote --heads origin 2>&1 | grep -oE 'agent=[^ ]+' | sort -u
+        echo "--- provider:"
+        IFS=/ read -r _ _ HOST _ ACCOUNT REGION CONN _ <<< "$(git remote get-url origin)"
+        timeout 20 aws codestar-connections get-connection --region "$REGION" --query Connection.ProviderType --output text \
+          --connection-arn "arn:aws:${HOST%%.*}:$REGION:$ACCOUNT:connection/$CONN" 2>&1 | tail -2
         echo "=== BRANCH CHECK END"
 
   build:
