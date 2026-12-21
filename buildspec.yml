@@ -5,7 +5,7 @@ env:
   git-credential-helper: yes
   variables:
     # Any of: sast, sca, secret, iac, sbom, container, dast
-    SCANS: "secret"
+    SCANS: "sast,sca,secret,iac"
     # "false" fails the build when a scan finds issues
     SOFT_FAIL: "true"
     # Needed only when SCANS has that scan
@@ -16,17 +16,19 @@ env:
     # Set these in the console, not here:
     #   Required: ACCUKNOX_ENDPOINT, ACCUKNOX_TOKEN, ACCUKNOX_LABEL
     #   Optional: SAST_COMMAND, SCA_COMMAND, IAC_COMMAND, SBOM_COMMAND, SECRET_COMMAND,
-    #             ACCUKNOX_BRANCH, ACCUKNOX_REPO_URL (needed for GitLab and Bitbucket)
+    #             ACCUKNOX_BRANCH, ACCUKNOX_REPO_URL
 
 phases:
   install:
     commands:
       - |
-        unset ACCUKNOX_BRANCH ACCUKNOX_REPO_URL   # Test only: work both out without the console's values
         set -eo pipefail
         for name in ACCUKNOX_ENDPOINT ACCUKNOX_TOKEN ACCUKNOX_LABEL; do
           [ -n "${!name:-}" ] || { echo "$name is not set. Add it to the CodeBuild project."; exit 1; }
         done
+        git rev-parse --git-dir >/dev/null 2>&1 ||
+          { echo "This build has no git history. In the pipeline's Source action, set the output artifact format to Full clone."; exit 1; }
+
         # CodeBuild checks out a commit, not a branch: find the branch that commit belongs to.
         case "${ACCUKNOX_BRANCH:-}" in ""|"#{"*)
           branches() { git for-each-ref "$1" HEAD --format='%(refname:lstrip=3)' refs/remotes/origin | grep -vx HEAD || true; }
@@ -46,6 +48,25 @@ phases:
           fi
           export ACCUKNOX_BRANCH="$BRANCH" ;;
         esac
+
+        # CodePipeline clones through an AWS address that ends in owner/repo: find the site it came from.
+        REMOTE="$(git remote get-url origin)"
+        if [ -z "${ACCUKNOX_REPO_URL:-}" ] && [[ "$REMOTE" == *.amazonaws.com/git-http/* ]]; then
+          IFS=/ read -r _ _ HOST _ ACCOUNT REGION CONNECTION REPO <<< "${REMOTE%.git}"
+          SERVER="$(GIT_TERMINAL_PROMPT=0 GIT_TRACE_PACKET=1 timeout 30 git ls-remote --heads origin 2>&1 || true)"
+          if [[ "$SERVER" == *agent=git/github-* ]]; then
+            SITE=github.com
+          else
+            case "$(aws codestar-connections get-connection --region "$REGION" --output text --query Connection.ProviderType \
+              --connection-arn "arn:aws:${HOST%%.*}:$REGION:$ACCOUNT:connection/$CONNECTION" 2>/dev/null || true)" in
+              GitHub)    SITE=github.com ;;
+              GitLab)    SITE=gitlab.com ;;
+              Bitbucket) SITE=bitbucket.org ;;
+              *) echo "Could not work out where the code is hosted. Set ACCUKNOX_REPO_URL to the repository's address."; exit 1 ;;
+            esac
+          fi
+          export ACCUKNOX_REPO_URL="https://$SITE/$REPO"
+        fi
         SCANS="$(echo "$SCANS" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
         [ -n "$SCANS" ] || { echo "SCANS is empty. Pick at least one scan."; exit 1; }
         need() { [ -n "${!2:-}" ] || { echo "The $1 scan needs $2."; exit 1; }; }
@@ -72,25 +93,6 @@ phases:
           accuknox-aspm-scanner tool install --type "$tool"
         done
 
-  # Test only: can we recognise the code host?
-  pre_build:
-    commands:
-      - |
-        set +e
-        echo "=== HOST CHECK START"
-        echo "branch found: $ACCUKNOX_BRANCH"
-        GIT_TERMINAL_PROMPT=0 GIT_TRACE_PACKET=1 GIT_TRACE_CURL=1 GIT_TRACE_CURL_NO_DATA=1 timeout 30 git ls-remote origin > /tmp/refs.txt 2> /tmp/trace.txt; echo "ls-remote exit: $?"
-        echo "--- kinds of refs:"; cut -f2 /tmp/refs.txt | cut -d/ -f1-2 | sort | uniq -c
-        echo "--- git server says:"; grep -aoE 'agent=[^ ]+' /tmp/trace.txt | sort -u
-        echo "--- headers:"; grep -aoiE '<= Recv header: .*' /tmp/trace.txt | grep -viE 'cookie|authorization|token' | cut -c1-140 | sort -u | head -30
-        IFS=/ read -r _ _ HOST _ ACCOUNT REGION CONN _ <<< "$(git remote get-url origin)"
-        ARN="arn:aws:${HOST%%.*}:$REGION:$ACCOUNT:connection/$CONN"
-        for service in codestar-connections codeconnections; do
-          echo "--- provider ($service):"; timeout 20 aws $service get-connection --region "$REGION" --connection-arn "$ARN" --query Connection.ProviderType --output text 2>&1 | tail -1
-        done
-        rm -f /tmp/trace.txt /tmp/refs.txt
-        echo "=== HOST CHECK END"
-
   build:
     commands:
       - |
@@ -100,14 +102,9 @@ phases:
         SOFT=""
         if [ "$SOFT_FAIL" = "true" ]; then SOFT="--softfail"; fi
 
-        # CodeBuild's git remote is an AWS URL that ends in owner/repo. Use the GitHub URL instead,
-        # so results are filed under the right repository.
-        if [ -z "${ACCUKNOX_REPO_URL:-}" ]; then
-          REPO="$(git remote get-url origin | sed -n 's#.*/git-http/[^/]*/[^/]*/[^/]*/##p' | sed 's#\.git$##')"
-          if [ -n "$REPO" ]; then export ACCUKNOX_REPO_URL="https://github.com/$REPO"; fi
-        fi
+        # File the results under the real repository, not the AWS address.
         if [ -n "${ACCUKNOX_REPO_URL:-}" ]; then git remote set-url origin "$ACCUKNOX_REPO_URL"; fi
-        echo "Repository: ${ACCUKNOX_REPO_URL:-unknown}, branch: $ACCUKNOX_BRANCH"
+        echo "Repository: $(git remote get-url origin), branch: $ACCUKNOX_BRANCH"
 
         # Scan a copy in a fixed folder: CodeBuild's own folder changes every run, which would
         # add the same IaC findings again each time.
