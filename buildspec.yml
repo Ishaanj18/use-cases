@@ -4,20 +4,30 @@ env:
   shell: bash
   variables:
     # Any of: sast, sca, secret, iac, sbom, container, dast
-    SCANS: "sast,sca,secret,iac"
+    SCANS: "sast,sca,secret,iac,sbom,container,dast"
     # "false" fails the build when a scan finds issues
     SOFT_FAIL: "true"
-    # Optional, set in the console only when needed:
-    #   SAST_COMMAND, SCA_COMMAND, IAC_COMMAND, SBOM_COMMAND, SECRET_COMMAND   what to scan or skip
-    #   SECRET_ENGINE (trufflehog or gitleaks), DAST_SCAN_TYPE (baseline or full)
-    #   PROJECT_NAME (sbom), CONTAINER_IMAGE (container), DAST_TARGET (dast)
-    #   ACCUKNOX_GATE_TOKEN (turns on the quality gate), GATE_TIMEOUT, ASPM_CLI_VERSION
+    # Needed only when SCANS has that scan
+    PROJECT_NAME: "codepipeline-use-cases"         # sbom: the AccuKnox project the SBOM goes to
+    CONTAINER_IMAGE: "public.ecr.aws/docker/library/alpine:3.20"      # container: the image to scan, such as my-registry/my-app:1.0
+    DAST_TARGET: "http://testphp.vulnweb.com"          # dast: the URL of the running app
+    DAST_SCAN_TYPE: "baseline"   # dast: baseline, or full, which also attacks the app
+    # Set these in the console, not here:
+    #   Required: ACCUKNOX_ENDPOINT, ACCUKNOX_TOKEN, ACCUKNOX_LABEL, ACCUKNOX_BRANCH
+    #   Optional: SAST_COMMAND, SCA_COMMAND, IAC_COMMAND, SBOM_COMMAND, SECRET_COMMAND, SECRET_ENGINE,
+    #             ACCUKNOX_GATE_TOKEN (turns on the quality gate), GATE_TIMEOUT, ACCUKNOX_REPO_URL
 
 phases:
   install:
     commands:
       - |
         set -eo pipefail
+        for name in ACCUKNOX_ENDPOINT ACCUKNOX_TOKEN ACCUKNOX_LABEL; do
+          [ -n "${!name:-}" ] || { echo "$name is not set. Add it to the CodeBuild project."; exit 1; }
+        done
+        case "${ACCUKNOX_BRANCH:-}" in
+          ""|"#{"*) echo "ACCUKNOX_BRANCH is not set. In the pipeline's build action, set it to #{SourceVariables.BranchName}."; exit 1 ;;
+        esac
         SCANS="$(echo "$SCANS" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
         [ -n "$SCANS" ] || { echo "SCANS is empty. Pick at least one scan."; exit 1; }
         need() { [ -n "${!2:-}" ] || { echo "The $1 scan needs $2."; exit 1; }; }
@@ -27,7 +37,7 @@ phases:
           case "$scan" in
             sast|iac)  TOOLS="$TOOLS $scan" ;;
             sca)       TOOLS="$TOOLS container" ;;
-            secret)    if [ "${SECRET_ENGINE:-}" = "gitleaks" ]; then TOOLS="$TOOLS gitleaks"; else TOOLS="$TOOLS secret"; fi ;;
+            secret)    TOOLS="$TOOLS ${SECRET_ENGINE:-secret}" ;;
             sbom)      need sbom PROJECT_NAME; TOOLS="$TOOLS syft container" ;;
             container) need container CONTAINER_IMAGE; TOOLS="$TOOLS container" ;;
             dast)      need dast DAST_TARGET ;;
@@ -58,7 +68,7 @@ phases:
           if [ -n "$REPO" ]; then export ACCUKNOX_REPO_URL="https://github.com/$REPO"; fi
         fi
         if [ -n "${ACCUKNOX_REPO_URL:-}" ]; then git remote set-url origin "$ACCUKNOX_REPO_URL"; fi
-        echo "Repository: ${ACCUKNOX_REPO_URL:-unknown}, branch: ${ACCUKNOX_BRANCH:-unknown}"
+        echo "Repository: ${ACCUKNOX_REPO_URL:-unknown}, branch: $ACCUKNOX_BRANCH"
 
         # Scan a copy in a fixed folder: CodeBuild's own folder changes every run, which would
         # add the same IaC findings again each time.
@@ -85,6 +95,6 @@ phases:
           accuknox-aspm-scanner scan $SOFT container --command "image $CONTAINER_IMAGE" || EXIT=$?
         fi
         if [[ ",$SCANS," == *",dast,"* ]]; then
-          accuknox-aspm-scanner scan $SOFT dast --scan-type "${DAST_SCAN_TYPE:-baseline}" --target "$DAST_TARGET" --container-mode || EXIT=$?
+          accuknox-aspm-scanner scan $SOFT dast --scan-type "$DAST_SCAN_TYPE" --target "$DAST_TARGET" --container-mode || EXIT=$?
         fi
         (exit $EXIT)
