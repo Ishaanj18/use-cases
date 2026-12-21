@@ -51,14 +51,6 @@ phases:
 
         # CodePipeline clones through an AWS address that ends in owner/repo: find the site it came from.
         REMOTE="$(git remote get-url origin)"
-        echo "=== CONNECTION CHECK (test only)"
-        echo "ACCUKNOX_REPO_URL set in console: ${ACCUKNOX_REPO_URL:-no}"
-        IFS=/ read -r _ _ _ _ ACCOUNT REGION CONNECTION _ <<< "$REMOTE"
-        for service in codeconnections codestar-connections; do
-          echo "$service: $(timeout 20 aws $service get-connection --region "$REGION" --output text --query Connection.ProviderType \
-            --connection-arn "arn:aws:$service:$REGION:$ACCOUNT:connection/$CONNECTION" 2>&1 | tail -1)"
-        done
-        echo "=== END CHECK"
         if [ -z "${ACCUKNOX_REPO_URL:-}" ] && [[ "$REMOTE" == *.amazonaws.com/git-http/* ]]; then
           IFS=/ read -r _ _ _ _ ACCOUNT REGION CONNECTION REPO <<< "${REMOTE%.git}"
           SERVER="$(GIT_TERMINAL_PROMPT=0 GIT_TRACE_PACKET=1 timeout 30 git ls-remote --heads origin 2>&1 || true)"
