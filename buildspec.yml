@@ -66,6 +66,10 @@ phases:
         export ACCUKNOX_COMMIT_SHA="${ACCUKNOX_COMMIT_SHA:-$CODEBUILD_RESOLVED_SOURCE_VERSION}"
         # CodeBuild's git remote is an AWS URL, and the secret scan names the repo after the remote.
         if [ -n "${ACCUKNOX_REPO_URL:-}" ]; then git remote set-url origin "$ACCUKNOX_REPO_URL"; fi
+        # CodeBuild checks out into a new folder every run, and IaC findings are matched by path.
+        # Scan a copy in a fixed folder, so a rerun updates the findings instead of adding them again.
+        SCAN_DIR="/tmp/accuknox-src"
+        rm -rf "$SCAN_DIR" && cp -a "$PWD" "$SCAN_DIR" && cd "$SCAN_DIR" || exit 1
         SOFT=""
         if [ "$SOFT_FAIL" = "true" ]; then SOFT="--softfail"; fi
         EXIT=0
