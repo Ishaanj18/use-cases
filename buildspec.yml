@@ -98,6 +98,8 @@ phases:
           accuknox-aspm-scanner scan $SOFT container --command "image $CONTAINER_IMAGE" || EXIT=$?
         fi
         if [[ ",$SCANS," == *",dast,"* ]]; then
+          # The DAST scanner runs as another user, so it needs a folder it can write its report to.
+          rm -rf /tmp/accuknox-dast && mkdir -m 777 /tmp/accuknox-dast && cd /tmp/accuknox-dast
           accuknox-aspm-scanner scan $SOFT dast --scan-type "$DAST_SCAN_TYPE" --target "$DAST_TARGET" --container-mode || EXIT=$?
         fi
         (exit $EXIT)
