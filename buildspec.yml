@@ -7,6 +7,7 @@ env:
     SCANS: "sast,sca,secret,iac,sbom,container,dast"
     # "false" fails the build when a scan finds issues
     SOFT_FAIL: "true"
+    SECRET_ENGINE: "gitleaks"
     # Needed only when SCANS has that scan
     PROJECT_NAME: "codepipeline-use-cases"         # sbom: the AccuKnox project the SBOM goes to
     CONTAINER_IMAGE: "public.ecr.aws/docker/library/alpine:3.20"      # container: the image to scan, such as my-registry/my-app:1.0
@@ -14,7 +15,7 @@ env:
     DAST_SCAN_TYPE: "baseline"   # dast: baseline, or full, which also attacks the app
     # Set these in the console, not here:
     #   Required: ACCUKNOX_ENDPOINT, ACCUKNOX_TOKEN, ACCUKNOX_LABEL, ACCUKNOX_BRANCH
-    #   Optional: SAST_COMMAND, SCA_COMMAND, IAC_COMMAND, SBOM_COMMAND, SECRET_COMMAND, SECRET_ENGINE,
+    #   Optional: SAST_COMMAND, SCA_COMMAND, IAC_COMMAND, SBOM_COMMAND, SECRET_COMMAND,
     #             ACCUKNOX_GATE_TOKEN (turns on the quality gate), GATE_TIMEOUT, ACCUKNOX_REPO_URL
 
 phases:
@@ -37,7 +38,7 @@ phases:
           case "$scan" in
             sast|iac)  TOOLS="$TOOLS $scan" ;;
             sca)       TOOLS="$TOOLS container" ;;
-            secret)    TOOLS="$TOOLS ${SECRET_ENGINE:-secret}" ;;
+            secret)    if [ "$SECRET_ENGINE" = "gitleaks" ]; then TOOLS="$TOOLS gitleaks"; else TOOLS="$TOOLS secret"; fi ;;
             sbom)      need sbom PROJECT_NAME; TOOLS="$TOOLS syft container" ;;
             container) need container CONTAINER_IMAGE; TOOLS="$TOOLS container" ;;
             dast)      need dast DAST_TARGET
