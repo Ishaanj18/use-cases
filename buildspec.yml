@@ -10,7 +10,7 @@ env:
     # Needed only when SCANS has that scan
     PROJECT_NAME: "codepipeline-use-cases"         # sbom: the AccuKnox project the SBOM goes to
     CONTAINER_IMAGE: "public.ecr.aws/docker/library/alpine:3.20"      # container: the image to scan, such as my-registry/my-app:1.0
-    DAST_TARGET: "http://testphp.vulnweb.com"          # dast: the URL of the running app
+    DAST_TARGET: "http://zero.webappsecurity.com"          # dast: the URL of the running app
     DAST_SCAN_TYPE: "baseline"   # dast: baseline, or full, which also attacks the app
     # Set these in the console, not here:
     #   Required: ACCUKNOX_ENDPOINT, ACCUKNOX_TOKEN, ACCUKNOX_LABEL, ACCUKNOX_BRANCH
@@ -40,7 +40,9 @@ phases:
             secret)    TOOLS="$TOOLS ${SECRET_ENGINE:-secret}" ;;
             sbom)      need sbom PROJECT_NAME; TOOLS="$TOOLS syft container" ;;
             container) need container CONTAINER_IMAGE; TOOLS="$TOOLS container" ;;
-            dast)      need dast DAST_TARGET ;;
+            dast)      need dast DAST_TARGET
+                       timeout 30 sh -c 'until docker info >/dev/null 2>&1; do sleep 2; done' ||
+                         { echo "The dast scan needs Privileged mode. Turn it on in the CodeBuild project's environment settings."; exit 1; } ;;
             *)         echo "Unknown scan '$scan'. Use any of: sast, sca, secret, iac, sbom, container, dast."; exit 1 ;;
           esac
         done
@@ -77,6 +79,7 @@ phases:
         PIPELINE_SCANS="$(echo "$SCANS" | tr ',' '\n' | grep -vxE 'container|dast' | paste -sd, -)"
         if [ -n "$PIPELINE_SCANS" ]; then
           ARGS=(--scans "$PIPELINE_SCANS")
+          if [[ ",$SCANS," == *",sbom,"* ]]; then ARGS+=(--asset-name "$(basename "${ACCUKNOX_REPO_URL:-$PROJECT_NAME}" .git)"); fi
           # Optional settings: each one is passed on only when it is set, else the CLI's default applies.
           opt() { if [ -n "${!2:-}" ]; then ARGS+=("$1=${!2}"); fi; }
           opt --sast-command SAST_COMMAND
