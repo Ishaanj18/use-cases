@@ -6,13 +6,13 @@ env:
     # Any of: sast, sca, secret, iac, sbom, container, dast
     SCANS: "sast,sca,secret,iac,sbom,container,dast"
     # "false" fails the build when a scan finds issues
-    SOFT_FAIL: "true"
+    SOFT_FAIL: "false"
     SECRET_ENGINE: "gitleaks"
     # Needed only when SCANS has that scan
     PROJECT_NAME: "codepipeline-use-cases"         # sbom: the AccuKnox project the SBOM goes to
     CONTAINER_IMAGE: "public.ecr.aws/docker/library/alpine:3.20"      # container: the image to scan, such as my-registry/my-app:1.0
-    DAST_TARGET: "http://zero.webappsecurity.com"          # dast: the URL of the running app
-    DAST_SCAN_TYPE: "baseline"   # dast: baseline, or full, which also attacks the app
+    DAST_TARGET: "http://172.17.0.1:3000"          # dast: the URL of the running app
+    DAST_SCAN_TYPE: "full"   # dast: baseline, or full, which also attacks the app
     # Set these in the console, not here:
     #   Required: ACCUKNOX_ENDPOINT, ACCUKNOX_TOKEN, ACCUKNOX_LABEL, ACCUKNOX_BRANCH
     #   Optional: SAST_COMMAND, SCA_COMMAND, IAC_COMMAND, SBOM_COMMAND, SECRET_COMMAND,
@@ -54,6 +54,14 @@ phases:
         for tool in $(echo $TOOLS | tr ' ' '\n' | sort -u); do
           accuknox-aspm-scanner tool install --type "$tool"
         done
+
+  # Test only: start this repo's own app, so the full DAST scan attacks nothing else.
+  pre_build:
+    commands:
+      - |
+        docker run -d --name app -p 3000:3000 -v "$PWD:/src:ro" public.ecr.aws/docker/library/node:18-alpine \
+          sh -c 'mkdir /app && cp /src/package*.json /src/index.js /app/ && cd /app && npm install && node index.js'
+        timeout 90 sh -c 'until curl -fsS http://172.17.0.1:3000/; do sleep 3; done' || { docker logs app; exit 1; }
 
   build:
     commands:
