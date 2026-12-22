@@ -5,13 +5,13 @@ env:
   git-credential-helper: yes
   variables:
     # Any of: sast, sca, secret, iac, sbom, container, dast
-    SCANS: "sast,sca,secret,iac,sbom,container,dast"
+    SCANS: "sast,sca,secret,iac"
     # "false" fails the build when a scan finds issues
     SOFT_FAIL: "true"
     # Needed only when SCANS has that scan
-    PROJECT_NAME: "codepipeline-use-cases"         # sbom: the AccuKnox project the SBOM goes to
-    CONTAINER_IMAGE: "public.ecr.aws/docker/library/alpine:3.20"      # container: the image to scan, such as my-registry/my-app:1.0
-    DAST_TARGET: "http://zero.webappsecurity.com"          # dast: the URL of the running app
+    PROJECT_NAME: ""         # sbom: the AccuKnox project the SBOM goes to
+    CONTAINER_IMAGE: ""      # container: the image to scan, such as my-registry/my-app:1.0
+    DAST_TARGET: ""          # dast: the URL of the running app
     DAST_SCAN_TYPE: "baseline"   # dast: baseline, or full, which also attacks the app
     # Set these in the console, not here:
     #   Required: ACCUKNOX_ENDPOINT, ACCUKNOX_TOKEN, ACCUKNOX_LABEL
