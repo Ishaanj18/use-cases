@@ -2,7 +2,6 @@ version: 0.2
 
 env:
   shell: bash
-  git-credential-helper: yes
   variables:
     # Any of: sast, sca, secret, iac, sbom, container, dast
     SCANS: "sast,sca,secret,iac"
@@ -49,27 +48,23 @@ phases:
           export ACCUKNOX_BRANCH="$BRANCH" ;;
         esac
 
-        # CodePipeline clones through an AWS address that ends in owner/repo: find the site it came from.
+        # CodePipeline clones through an AWS address that ends in owner/repo: ask the connection which site that is.
         REMOTE="$(git remote get-url origin)"
         if [ -z "${ACCUKNOX_REPO_URL:-}" ] && [[ "$REMOTE" == *.amazonaws.com/git-http/* ]]; then
           IFS=/ read -r _ _ _ _ ACCOUNT REGION CONNECTION REPO <<< "${REMOTE%.git}"
-          SERVER="$(GIT_TERMINAL_PROMPT=0 GIT_TRACE_PACKET=1 timeout 30 git ls-remote --heads origin 2>&1 || true)"
-          if [[ "$SERVER" == *agent=git/github-* ]]; then
-            SITE=github.com
-          else
-            # The connection is under AWS's new service name or its old one, and the clone address does not say which.
-            for service in codeconnections codestar-connections; do
-              PROVIDER="$(aws $service get-connection --region "$REGION" --output text --query Connection.ProviderType \
-                --connection-arn "arn:aws:$service:$REGION:$ACCOUNT:connection/$CONNECTION" 2>/dev/null || true)"
-              if [ -n "$PROVIDER" ]; then break; fi
-            done
-            case "$PROVIDER" in
-              GitHub)    SITE=github.com ;;
-              GitLab)    SITE=gitlab.com ;;
-              Bitbucket) SITE=bitbucket.org ;;
-              *) echo "Could not work out where the code is hosted. Set ACCUKNOX_REPO_URL to the repository's address."; exit 1 ;;
-            esac
-          fi
+          # The connection is under AWS's new service name or its old one, and the clone address does not say which.
+          for service in codeconnections codestar-connections; do
+            PROVIDER="$(aws $service get-connection --region "$REGION" --output text --query Connection.ProviderType \
+              --connection-arn "arn:aws:$service:$REGION:$ACCOUNT:connection/$CONNECTION" 2>/dev/null || true)"
+            if [ -n "$PROVIDER" ]; then break; fi
+          done
+          case "$PROVIDER" in
+            GitHub)    SITE=github.com ;;
+            GitLab)    SITE=gitlab.com ;;
+            Bitbucket) SITE=bitbucket.org ;;
+            "") echo "Could not read the connection. Give the service role GetConnection on it, or set ACCUKNOX_REPO_URL to the repository's address."; exit 1 ;;
+            *)  echo "Could not work out where the code is hosted. Set ACCUKNOX_REPO_URL to the repository's address."; exit 1 ;;
+          esac
           export ACCUKNOX_REPO_URL="https://$SITE/$REPO"
         fi
         SCANS="$(echo "$SCANS" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
