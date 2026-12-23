@@ -81,7 +81,7 @@ phases:
           case "$scan" in
             sast|iac)  TOOLS="$TOOLS $scan" ;;
             sca)       TOOLS="$TOOLS container" ;;
-            secret)    TOOLS="$TOOLS gitleaks" ;;
+            secret)    TOOLS="$TOOLS secret" ;;
             sbom)      need sbom PROJECT_NAME; TOOLS="$TOOLS syft container" ;;
             container) need container CONTAINER_IMAGE; TOOLS="$TOOLS container" ;;
             dast)      need dast DAST_TARGET
@@ -117,7 +117,7 @@ phases:
 
         PIPELINE_SCANS="$(echo "$SCANS" | tr ',' '\n' | grep -vxE 'container|dast' | paste -sd, -)"
         if [ -n "$PIPELINE_SCANS" ]; then
-          ARGS=(--scans "$PIPELINE_SCANS" --secret-engine gitleaks)
+          ARGS=(--scans "$PIPELINE_SCANS")
           if [[ ",$SCANS," == *",sbom,"* ]]; then ARGS+=(--asset-name "$(basename "${ACCUKNOX_REPO_URL:-$PROJECT_NAME}" .git)"); fi
           # Optional settings: each one is passed on only when it is set, else the CLI's default applies.
           opt() { if [ -n "${!2:-}" ]; then ARGS+=("$1=${!2}"); fi; }
